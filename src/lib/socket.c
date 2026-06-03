@@ -816,6 +816,12 @@ int so_socket(int domain, int type, const struct so_options *opts, int *_error) 
 			goto error;
 	}
 
+	if (opts->sin_mcast_loop != SO_MCAST_LOOP_DEFAULT
+	&&  (domain == AF_INET || domain == AF_INET6)) {
+		if ((error = so_multicast_loop(fd, domain, opts->sin_mcast_loop)))
+			goto error;
+	}
+
 	return fd;
 syerr:
 	error = so_syerr();
@@ -1063,6 +1069,46 @@ int so_multicast_ttl(int fd, int family, int ttl) {
 		return EAFNOSUPPORT;
 	}
 } /* so_multicast_ttl() */
+
+
+int so_multicast_loop(int fd, int family, int enable) {
+	switch (family) {
+	case AF_INET:
+		/*
+		 * IP_MULTICAST_LOOP enables (1) or disables (0) loopback of
+		 * outgoing IPv4 multicast to local group members. Linux
+		 * documents an int argument; historical macOS/BSD instead want
+		 * a u_char (<netinet/in.h>: "u_char; set/get IP multicast
+		 * loopback"). Try the int first, then retry as a u_char on
+		 * EINVAL -- the only values are 0/1, so the byte fallback is
+		 * always representable.
+		 */
+		if (0 == setsockopt(fd, IPPROTO_IP, IP_MULTICAST_LOOP, &(int){ enable }, sizeof (int)))
+			return 0;
+
+		if (errno == EINVAL) {
+			unsigned char c = enable;
+
+			if (0 == setsockopt(fd, IPPROTO_IP, IP_MULTICAST_LOOP, &c, sizeof c))
+				return 0;
+		}
+
+		return errno;
+	case AF_INET6:
+		/*
+		 * IPV6_MULTICAST_LOOP takes an unsigned int (RFC 3493 sec 5.2;
+		 * <netinet6/in6.h>: "u_int"); 0 disables and 1 enables, other
+		 * values return EINVAL. Linux accepts an int of the same width,
+		 * so an unsigned int is portable to both.
+		 */
+		if (0 != setsockopt(fd, IPPROTO_IPV6, IPV6_MULTICAST_LOOP, &(unsigned int){ enable }, sizeof (unsigned int)))
+			return errno;
+
+		return 0;
+	default:
+		return EAFNOSUPPORT;
+	}
+} /* so_multicast_loop() */
 
 
 #define NO_OFFSET ((size_t)-1)

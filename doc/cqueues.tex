@@ -418,6 +418,8 @@ field & type:default & description\\\hline
 
 .multicast\_hops & number:nil & IPV6\_MULTICAST\_HOPS for outgoing IPv6 multicast datagrams ($-1$ selects the kernel default, otherwise 0--255); an alias of .multicast\_ttl---both name the same value and the socket's address family selects the option actually applied \\
 
+.multicast\_loop & boolean:nil & IP\_MULTICAST\_LOOP / IPV6\_MULTICAST\_LOOP for outgoing multicast datagrams; controls whether a copy is looped back to the sending host when it belongs to the group; when unset the system default (enabled) is left as-is, and the socket's address family selects the option actually applied \\
+
 .nonblock & boolean:true & O\_NONBLOCK descriptor flag \\
 
 .cloexec & boolean:true & O\_CLOEXEC descriptor flag \\

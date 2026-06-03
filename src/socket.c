@@ -671,6 +671,9 @@ static struct so_options lso_checkopts(lua_State *L, int index) {
 		lua_pop(L, 1);
 	}
 
+	if (lso_altfield(L, index, "multicast_loop", "sin_mcast_loop"))
+		opts.sin_mcast_loop = lso_popbool(L);
+
 	if (lso_altfield(L, index, "nonblock", "fd_nonblock"))
 		opts.fd_nonblock = lso_popbool(L);
 
