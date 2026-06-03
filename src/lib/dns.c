@@ -1752,7 +1752,15 @@ void dns_p_dictadd(struct dns_packet *P, unsigned short dn) {
 } /* dns_p_dictadd() */
 
 
-int dns_p_push(struct dns_packet *P, enum dns_section section, const void *dn, size_t dnlen, enum dns_type type, enum dns_class class, unsigned ttl, const void *any) {
+/*
+ * Core record append. Writes name/type/class/ttl, then the RDATA either by
+ * dispatching to the type-specific encoder (when `any` is non-NULL) or by
+ * copying a caller-supplied, pre-encoded RDATA buffer verbatim (when `rdata`
+ * is non-NULL). The verbatim path lets a caller emit RDATA the typed encoders
+ * cannot represent faithfully---e.g. a TXT record's individual character
+ * strings, which dns_txt_push would otherwise re-chunk at 255-byte boundaries.
+ */
+static int dns_p_push_(struct dns_packet *P, enum dns_section section, const void *dn, size_t dnlen, enum dns_type type, enum dns_class class, unsigned ttl, const void *any, const void *rdata, size_t rdlen) {
 	size_t end = P->end;
 	int error;
 
@@ -1781,7 +1789,16 @@ int dns_p_push(struct dns_packet *P, enum dns_section section, const void *dn, s
 	P->data[P->end++] = ttl >> 8;
 	P->data[P->end++] = ttl >> 0;
 
-	if ((error = dns_any_push(P, (union dns_any *)any, type)))
+	if (rdata) {
+		if (P->size - P->end < rdlen + 2)
+			goto nobufs;
+
+		P->data[P->end++] = 0xff & (rdlen >> 8);
+		P->data[P->end++] = 0xff & (rdlen >> 0);
+
+		memcpy(&P->data[P->end], rdata, rdlen);
+		P->end += rdlen;
+	} else if ((error = dns_any_push(P, (union dns_any *)any, type)))
 		goto error;
 
 update:
@@ -1868,7 +1885,17 @@ error:
 	P->end = end;
 
 	return error;
+} /* dns_p_push_() */
+
+
+int dns_p_push(struct dns_packet *P, enum dns_section section, const void *dn, size_t dnlen, enum dns_type type, enum dns_class class, unsigned ttl, const void *any) {
+	return dns_p_push_(P, section, dn, dnlen, type, class, ttl, any, NULL, 0);
 } /* dns_p_push() */
+
+
+int dns_p_push_rdata(struct dns_packet *P, enum dns_section section, const void *dn, size_t dnlen, enum dns_type type, enum dns_class class, unsigned ttl, const void *rdata, size_t rdlen) {
+	return dns_p_push_(P, section, dn, dnlen, type, class, ttl, NULL, rdata, rdlen);
+} /* dns_p_push_rdata() */
 
 
 static void dns_p_dump3(struct dns_packet *P, struct dns_rr_i *I, FILE *fp) {

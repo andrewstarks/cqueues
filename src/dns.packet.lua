@@ -21,10 +21,35 @@ local loader = function(loader, ...)
 	end -- toconst
 
 
+	-- The high bit of the class field carries the mDNS cache-flush bit in
+	-- responses (RFC 6762 §10.2) and the unicast-response (QU) bit in
+	-- questions (§5.4). toconst() only knows the base classes, so additionally
+	-- accept a numeric class with the bit already set, or a table of the form
+	-- { "IN", flush = true } / { class = "IN", unicast = true }. Arithmetic
+	-- rather than bitwise ops keeps this loadable on Lua 5.1/5.2.
+	local CLASS_TOPBIT = 0x8000
+
+	local function toclass(class, lvl)
+		if type(class) == "table" then
+			local base = toconst(class.class or class[1] or "IN", record.class, "class", lvl + 1)
+
+			if class.flush or class.unicast then
+				return base + CLASS_TOPBIT
+			end
+
+			return base
+		elseif type(class) == "number" and class >= CLASS_TOPBIT then
+			return toconst(class - CLASS_TOPBIT, record.class, "class", lvl + 1) + CLASS_TOPBIT
+		end
+
+		return toconst(class, record.class, "class", lvl + 1)
+	end -- toclass
+
+
 	local _push; _push = packet.interpose("push", function (self, section, name, type, class, ttl, rdata)
 		section = toconst(section, packet.section, "section", 2)
 		type = toconst(type, record.type, "type", 2)
-		class = toconst(class, record.class, "class", 2)
+		class = toclass(class, 2)
 
 		return _push(self, section, name, type, class, ttl, rdata)
 	end) -- packet:push

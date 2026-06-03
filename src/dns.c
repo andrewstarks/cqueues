@@ -954,6 +954,18 @@ static int pkt_setflags(lua_State *L) {
 } /* pkt_setflags() */
 
 
+static unsigned short pkt_u16field(lua_State *L, int tindex, int pos, const char *what) {
+	lua_Integer v;
+
+	lua_rawgeti(L, tindex, pos);
+	v = luaL_checkinteger(L, -1);
+	luaL_argcheck(L, v >= 0 && v <= 0xffff, tindex, what);
+	lua_pop(L, 1);
+
+	return (unsigned short)v;
+} /* pkt_u16field() */
+
+
 static int pkt_push(lua_State *L) {
 	struct dns_packet *P = luaL_checkudata(L, 1, PACKET_CLASS);
 	int section = luaL_checkint(L, 2);
@@ -961,11 +973,115 @@ static int pkt_push(lua_State *L) {
 	const char *name = luaL_checklstring(L, 3, &namelen);
 	int type = luaL_optint(L, 4, DNS_T_A);
 	int class = luaL_optint(L, 5, DNS_C_IN);
+	unsigned ttl;
+	union dns_any any;
+	const void *rdata = NULL;
 	int error;
 
-	luaL_argcheck(L, section == DNS_S_QUESTION, 2, "pushing RDATA not yet supported");
+	/* A QUESTION carries no TTL or rdata; resource records require both. */
+	if (section != DNS_S_QUESTION) {
+		ttl = (unsigned)luaL_checkinteger(L, 6);
 
-	if ((error = dns_p_push(P, section, name, namelen, type, class, 0, NULL)))
+		switch (type) {
+		case DNS_T_PTR:
+		case DNS_T_CNAME:
+		case DNS_T_NS: {
+			/* rdata is a single domain-name (RFC 1035 §3.3); the codec
+			 * compresses it. dns_ptr/dns_cname/dns_ns are layout-identical
+			 * (char host[DNS_D_MAXNAME + 1]), so one union member suffices. */
+			size_t hostlen;
+			const char *host = luaL_checklstring(L, 7, &hostlen);
+
+			luaL_argcheck(L, hostlen <= DNS_D_MAXNAME, 7, "domain name too long");
+
+			memcpy(any.ptr.host, host, hostlen);
+			any.ptr.host[hostlen] = '\0';
+
+			rdata = &any;
+
+			break;
+		}
+		case DNS_T_SRV: {
+			/* rdata is {priority, weight, port, target} (RFC 2782). */
+			size_t targetlen;
+			const char *target;
+
+			luaL_checktype(L, 7, LUA_TTABLE);
+
+			any.srv.priority = pkt_u16field(L, 7, 1, "priority out of range");
+			any.srv.weight   = pkt_u16field(L, 7, 2, "weight out of range");
+			any.srv.port     = pkt_u16field(L, 7, 3, "port out of range");
+
+			lua_rawgeti(L, 7, 4);
+			target = luaL_checklstring(L, -1, &targetlen);
+			luaL_argcheck(L, targetlen <= DNS_D_MAXNAME, 7, "target name too long");
+			memcpy(any.srv.target, target, targetlen);
+			any.srv.target[targetlen] = '\0';
+			lua_pop(L, 1);
+
+			rdata = &any;
+
+			break;
+		}
+		case DNS_T_A:
+			/* rdata is a presentation-form address string. */
+			if (1 != inet_pton(AF_INET, luaL_checkstring(L, 7), &any.a.addr))
+				return lua_pushnil(L), lua_pushinteger(L, EINVAL), 2;
+			rdata = &any;
+			break;
+		case DNS_T_AAAA:
+			if (1 != inet_pton(AF_INET6, luaL_checkstring(L, 7), &any.aaaa.addr))
+				return lua_pushnil(L), lua_pushinteger(L, EINVAL), 2;
+			rdata = &any;
+			break;
+		case DNS_T_TXT:
+		case DNS_T_SPF: {
+			/* rdata is a character-string or an array of them (RFC 1035
+			 * §3.3.14, RFC 6763 §6). Build the length-prefixed sequence
+			 * ourselves and push it verbatim, so each string keeps its own
+			 * boundary instead of being re-chunked at 255 bytes by the
+			 * typed TXT encoder. */
+			unsigned char rd[DNS_TXT_MINDATA];
+			size_t rdlen = 0;
+			int istable = (lua_type(L, 7) == LUA_TTABLE);
+			int i, n = istable? (int)lua_rawlen(L, 7) : 1;
+
+			for (i = 1; i <= n; i++) {
+				size_t slen;
+				const char *str;
+
+				if (istable)
+					lua_rawgeti(L, 7, i);
+				str = luaL_checklstring(L, istable? -1 : 7, &slen);
+
+				luaL_argcheck(L, slen <= 255, 7, "TXT string exceeds 255 bytes");
+
+				if (rdlen + 1 + slen > sizeof rd)
+					return lua_pushnil(L), lua_pushinteger(L, DNS_ENOBUFS), 2;
+
+				rd[rdlen++] = (unsigned char)slen;
+				memcpy(&rd[rdlen], str, slen);
+				rdlen += slen;
+
+				if (istable)
+					lua_pop(L, 1);
+			}
+
+			if ((error = dns_p_push_rdata(P, section, name, namelen, type, class, ttl, rd, rdlen)))
+				return lua_pushnil(L), lua_pushinteger(L, error), 2;
+
+			lua_settop(L, 1);
+
+			return 1;
+		}
+		default:
+			return luaL_argerror(L, 4, "pushing this rdata type not yet supported");
+		}
+	} else {
+		ttl = 0;
+	}
+
+	if ((error = dns_p_push(P, section, name, namelen, type, class, ttl, rdata)))
 		return lua_pushnil(L), lua_pushinteger(L, error), 2;
 
 	lua_settop(L, 1);

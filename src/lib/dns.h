@@ -448,6 +448,8 @@ DNS_PUBLIC unsigned dns_p_count(struct dns_packet *, enum dns_section);
 
 DNS_PUBLIC int dns_p_push(struct dns_packet *, enum dns_section, const void *, size_t, enum dns_type, enum dns_class, unsigned, const void *);
 
+DNS_PUBLIC int dns_p_push_rdata(struct dns_packet *, enum dns_section, const void *, size_t, enum dns_type, enum dns_class, unsigned, const void *, size_t);
+
 DNS_PUBLIC void dns_p_dictadd(struct dns_packet *, unsigned short);
 
 DNS_PUBLIC struct dns_packet *dns_p_merge(struct dns_packet *, enum dns_section, struct dns_packet *, enum dns_section, int *);

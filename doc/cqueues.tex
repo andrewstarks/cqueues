@@ -980,6 +980,27 @@ field & type & description\\\hline
 .rcode & integer & specifies the response disposition
 \end{tabular}
 
+\subsubsection[\fn{packet:push}]{\fn{packet:push(section, name [, type [, class [, ttl, rdata]]])}}
+
+Appends a record to the packet. `section' is one of the \fn{packet.section[]} identifiers; `name' is the record owner name; `type' and `class' default to \method{record.type.A} and \method{record.class.IN}. Records must be pushed in section order---QUESTION, then ANSWER, then AUTHORITY, then ADDITIONAL; pushing into an earlier section after a later one already holds a record returns nil and \texttt{DNS\_EORDER}. On success the packet is returned; on failure nil and a numeric error code.
+
+A QUESTION record carries no TTL or rdata, so `ttl' and `rdata' are ignored for \method{packet.section.QUESTION}. A resource record pushed into the ANSWER, AUTHORITY, or ADDITIONAL section requires both `ttl' (seconds, clamped to a signed 31-bit maximum) and `rdata'. The form of `rdata' depends on `type':
+
+\begin{tabular}{ c | l }
+type & rdata\\\hline
+PTR, CNAME, NS & a domain-name string (compressed on the wire)\\
+SRV & a table \texttt{\{priority, weight, port, target\}} (RFC 2782)\\
+A & an IPv4 address string in presentation form (\texttt{inet\_pton})\\
+AAAA & an IPv6 address string in presentation form (\texttt{inet\_pton})\\
+TXT, SPF & a character-string, or an array of character-strings, each at most 255 bytes (RFC 1035 \S3.3.14, RFC 6763 \S6)
+\end{tabular}
+
+\noindent An A or AAAA address that does not parse returns nil and \texttt{EINVAL}. Each TXT character-string keeps its own boundary on the wire; note that the decoder reassembles a record's character-strings into a single flat string, so \method{record:data} on a parsed multi-string TXT record returns their concatenation. A TXT record's combined rdata is bounded by the size the library can decode---about a kilobyte---and a larger record returns nil and an error.
+
+For mDNS the high bit of the class field has a special meaning: the cache-flush bit on a response record (RFC 6762 \S10.2) and the unicast-response (``QU'') bit on a question (RFC 6762 \S5.4). To set it, pass either a numeric class with the bit already set, or a table of the form \texttt{\{ ``IN'', flush = true \}} or \texttt{\{ class = ``IN'', unicast = true \}}.
+
+\noindent A pushed record round-trips through \method{packet:dump} / \module{cqueues.dns.packet} parsing and is then visible to \method{packet:grep}.
+
 \subsubsection[\fn{packet:count}]{\fn{packet:count([sections])}}
 
 Returns a count of records in the sections specified by the bitwise parameter `sections'. Defaults to \texttt{packet.section.ALL}, which is the XOR of all four sections.
