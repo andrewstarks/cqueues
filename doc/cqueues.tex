@@ -414,6 +414,10 @@ field & type:default & description\\\hline
 
 .oobinline & boolean:false & SO\_OOBLINE socket option \\
 
+.multicast\_ttl & number:nil & IP\_MULTICAST\_TTL for outgoing IPv4 multicast datagrams (0--255); when unset the system default (1) is left as-is \\
+
+.multicast\_hops & number:nil & IPV6\_MULTICAST\_HOPS for outgoing IPv6 multicast datagrams ($-1$ selects the kernel default, otherwise 0--255); an alias of .multicast\_ttl---both name the same value and the socket's address family selects the option actually applied \\
+
 .nonblock & boolean:true & O\_NONBLOCK descriptor flag \\
 
 .cloexec & boolean:true & O\_CLOEXEC descriptor flag \\

@@ -810,6 +810,12 @@ int so_socket(int domain, int type, const struct so_options *opts, int *_error) 
 	if ((error = so_setfl(fd, flags, mask, need)))
 		goto error;
 
+	if (opts->sin_mcast_ttl != SO_MCAST_TTL_DEFAULT
+	&&  (domain == AF_INET || domain == AF_INET6)) {
+		if ((error = so_multicast_ttl(fd, domain, opts->sin_mcast_ttl)))
+			goto error;
+	}
+
 	return fd;
 syerr:
 	error = so_syerr();
@@ -1018,6 +1024,45 @@ int so_v6only(int fd, _Bool v6only) {
 int so_oobinline(int fd, _Bool oobinline) {
 	return so_setboolopt(fd, SOL_SOCKET, SO_OOBINLINE, oobinline);
 } /* so_oobinline() */
+
+
+int so_multicast_ttl(int fd, int family, int ttl) {
+	switch (family) {
+	case AF_INET:
+		/*
+		 * IP_MULTICAST_TTL specifies the TTL of outgoing IPv4 multicast
+		 * datagrams (RFC 1112 sec 6.3). Linux documents an int argument
+		 * (IP_MULTICAST_TTL(2const)) and modern macOS/BSD accept an int
+		 * and range-check 0..255; historical BSDs instead want a u_char
+		 * and EINVAL a 4-byte int. Try the int first, then retry as a
+		 * u_char only for an in-range value so a genuine out-of-range
+		 * EINVAL still surfaces.
+		 */
+		if (0 == setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &(int){ ttl }, sizeof (int)))
+			return 0;
+
+		if (errno == EINVAL && ttl >= 0 && ttl <= 255) {
+			unsigned char c = ttl;
+
+			if (0 == setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &c, sizeof c))
+				return 0;
+		}
+
+		return errno;
+	case AF_INET6:
+		/*
+		 * IPV6_MULTICAST_HOPS takes an int hop limit (RFC 3493 sec 5.2):
+		 * -1 selects the kernel default, 0..255 are used as-is, and other
+		 * values return EINVAL.
+		 */
+		if (0 != setsockopt(fd, IPPROTO_IPV6, IPV6_MULTICAST_HOPS, &(int){ ttl }, sizeof (int)))
+			return errno;
+
+		return 0;
+	default:
+		return EAFNOSUPPORT;
+	}
+} /* so_multicast_ttl() */
 
 
 #define NO_OFFSET ((size_t)-1)

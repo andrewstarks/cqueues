@@ -29,6 +29,7 @@
 #include <time.h>        /* time_t */
 #include <string.h>      /* memcpy(3) */
 #include <errno.h>       /* EAFNOSUPPORT */
+#include <limits.h>      /* INT_MIN */
 
 #include <sys/types.h>   /* socklen_t in_port_t uid_t gid_t pid_t */
 #include <sys/uio.h>     /* struct iovec */
@@ -156,6 +157,12 @@ struct so_options {
 	_Bool sin_nopush;
 	_Bool sin_oobinline;
 
+	/*
+	 * IP_MULTICAST_TTL / IPV6_MULTICAST_HOPS for outgoing multicast.
+	 * SO_MCAST_TTL_DEFAULT means leave the kernel default untouched.
+	 */
+	int sin_mcast_ttl;
+
 	enum {
 		SO_V6ONLY_DEFAULT = 0, /* system default */
 		SO_V6ONLY_ENABLE  = 1,
@@ -184,7 +191,9 @@ struct so_options {
 
 #define SO_OPTS_TLS_HOSTNAME ((char *)1) /* place holder for peer host name */
 
-#define so_opts(...)	(&(struct so_options){ .sin_reuseaddr = 1, .sin_v6only = SO_V6ONLY_DEFAULT, .fd_nonblock = 1, .fd_cloexec = 1, .fd_nosigpipe = 1, .tls_sendname = SO_OPTS_TLS_HOSTNAME, .st_time = 1, __VA_ARGS__ })
+#define SO_MCAST_TTL_DEFAULT INT_MIN /* sentinel: leave the kernel multicast TTL/hops default as-is */
+
+#define so_opts(...)	(&(struct so_options){ .sin_reuseaddr = 1, .sin_v6only = SO_V6ONLY_DEFAULT, .sin_mcast_ttl = SO_MCAST_TTL_DEFAULT, .fd_nonblock = 1, .fd_cloexec = 1, .fd_nosigpipe = 1, .tls_sendname = SO_OPTS_TLS_HOSTNAME, .st_time = 1, __VA_ARGS__ })
 
 static inline _Bool so_isbool(const so_optional v) {
 	return v.type == SO_OPT_BOOLEAN;
@@ -493,6 +502,8 @@ int so_nosigpipe(int, _Bool);
 int so_v6only(int, _Bool);
 
 int so_oobinline(int, _Bool);
+
+int so_multicast_ttl(int, int /* family */, int /* ttl */);
 
 #define SO_F_CLOEXEC   0x0001
 #define SO_F_NONBLOCK  0x0002

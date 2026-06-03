@@ -666,6 +666,11 @@ static struct so_options lso_checkopts(lua_State *L, int index) {
 	if (lso_altfield(L, index, "oobinline", "sin_oobinline"))
 		opts.sin_oobinline = lso_popbool(L);
 
+	if (lso_altfield(L, index, "multicast_ttl", "multicast_hops", "sin_mcast_ttl")) {
+		opts.sin_mcast_ttl = luaL_checkint(L, -1);
+		lua_pop(L, 1);
+	}
+
 	if (lso_altfield(L, index, "nonblock", "fd_nonblock"))
 		opts.fd_nonblock = lso_popbool(L);
 
