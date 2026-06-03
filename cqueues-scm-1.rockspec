@@ -1,17 +1,22 @@
--- cqueues built for Lua 5.5.
+-- cqueues built for Lua 5.5, with the packet:push RDATA encoder.
 --
--- This fork's only change from upstream is overlaying the current (5.5-aware)
--- compat53 c-api shim; upstream cqueues' own GNUmakefile already understands
--- Lua 5.5 (KNOWN_APIS, lua55 paths, all5.5/install5.5 targets). The stale
--- vendored compat53 was the sole blocker. See the lua55 branch.
+-- This fork carries two additive changes over upstream:
+--   1. the current (5.5-aware) compat53 c-api shim overlaid into the vendored
+--      copy -- upstream cqueues' own GNUmakefile already understands Lua 5.5
+--      (KNOWN_APIS, lua55 paths, all5.5/install5.5 targets); the stale vendored
+--      compat53 was the sole 5.5 build blocker;
+--   2. resource-record RDATA encoding in cqueues.dns.packet:push (src/dns.c,
+--      src/lib/dns.{c,h}, src/dns.packet.lua).
+-- Pinned by the lua55-dns-push-20260603 tag so a downstream can depend on a
+-- stable ref rather than a moving branch.
 package = "cqueues"
 version = "scm-1"
 source = {
    url = "git+https://github.com/andrewstarks/cqueues.git",
-   branch = "lua55",
+   tag = "lua55-dns-push-20260603",
 }
 description = {
-   summary = "Continuation Queues: async networking/threading for Lua (Lua 5.5 build)",
+   summary = "Continuation Queues: async networking/threading for Lua (Lua 5.5 build, dns packet:push RDATA)",
    homepage = "http://25thandclement.com/~william/projects/cqueues.html",
    license = "MIT/X11",
 }
