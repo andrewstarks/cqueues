@@ -420,6 +420,8 @@ field & type:default & description\\\hline
 
 .multicast\_loop & boolean:nil & IP\_MULTICAST\_LOOP / IPV6\_MULTICAST\_LOOP for outgoing multicast datagrams; controls whether a copy is looped back to the sending host when it belongs to the group; when unset the system default (enabled) is left as-is, and the socket's address family selects the option actually applied \\
 
+.multicast\_if & string or number:nil & IP\_MULTICAST\_IF / IPV6\_MULTICAST\_IF for outgoing multicast datagrams; selects the sending interface by name (resolved with if\_nametoindex(3)) or by index; when unset the kernel default is left as-is, and the socket's address family selects the option actually applied \\
+
 .nonblock & boolean:true & O\_NONBLOCK descriptor flag \\
 
 .cloexec & boolean:true & O\_CLOEXEC descriptor flag \\

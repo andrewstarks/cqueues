@@ -38,6 +38,7 @@
 #include <unistd.h>	/* dup(2) */
 #include <fcntl.h>      /* F_DUPFD_CLOEXEC fcntl(2) */
 #include <arpa/inet.h>	/* ntohs(3) */
+#include <net/if.h>	/* if_nametoindex(3) */
 
 #include <openssl/ssl.h> /* SSL_CTX, SSL_CTX_free(), SSL_CTX_up_ref(), SSL, SSL_up_ref() */
 #include <openssl/crypto.h> /* CRYPTO_LOCK_SSL CRYPTO_add() */
@@ -673,6 +674,23 @@ static struct so_options lso_checkopts(lua_State *L, int index) {
 
 	if (lso_altfield(L, index, "multicast_loop", "sin_mcast_loop"))
 		opts.sin_mcast_loop = lso_popbool(L);
+
+	if (lso_altfield(L, index, "multicast_if", "sin_mcast_if")) {
+		if (lua_type(L, -1) == LUA_TSTRING) {
+			const char *ifname = lua_tostring(L, -1);
+			unsigned int ifindex = if_nametoindex(ifname);
+
+			/* if_nametoindex(3) returns 0 for an unknown interface */
+			if (ifindex == 0)
+				luaL_argerror(L, index, lua_pushfstring(L, "%s: no such interface", ifname));
+
+			opts.sin_mcast_if = ifindex;
+		} else {
+			opts.sin_mcast_if = luaL_checkint(L, -1);
+		}
+
+		lua_pop(L, 1);
+	}
 
 	if (lso_altfield(L, index, "nonblock", "fd_nonblock"))
 		opts.fd_nonblock = lso_popbool(L);

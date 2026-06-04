@@ -822,6 +822,12 @@ int so_socket(int domain, int type, const struct so_options *opts, int *_error) 
 			goto error;
 	}
 
+	if (opts->sin_mcast_if != SO_MCAST_IF_DEFAULT
+	&&  (domain == AF_INET || domain == AF_INET6)) {
+		if ((error = so_multicast_if(fd, domain, opts->sin_mcast_if)))
+			goto error;
+	}
+
 	return fd;
 syerr:
 	error = so_syerr();
@@ -1109,6 +1115,57 @@ int so_multicast_loop(int fd, int family, int enable) {
 		return EAFNOSUPPORT;
 	}
 } /* so_multicast_loop() */
+
+
+/*
+ * IP_MULTICAST_IF selects the interface for outgoing IPv4 multicast. RFC 1112
+ * sec 6.1 calls for a way to identify it but predates the sockets API; the
+ * legacy argument is a struct in_addr -- a local interface *address* -- which an
+ * interface index cannot portably be mapped to here. Selecting by interface
+ * *index* instead (matching the IPv6 model of RFC 3493 sec 5.2 and if_nametoindex(3))
+ * uses struct ip_mreqn's imr_ifindex, a Linux extension that macOS also provides
+ * (<netinet/in.h>: "Modified argument structure for IP_MULTICAST_IF, obtained
+ * from Linux ... used to specify an interface index for multicast sends"). It is
+ * feature-detected: on by default for the platforms verified to define it, and
+ * forceable elsewhere by predefining HAVE_STRUCT_IP_MREQN.
+ */
+#ifndef HAVE_STRUCT_IP_MREQN
+#define HAVE_STRUCT_IP_MREQN (__linux__ || __APPLE__)
+#endif
+
+int so_multicast_if(int fd, int family, int ifindex) {
+	switch (family) {
+	case AF_INET:
+#if HAVE_STRUCT_IP_MREQN
+		/*
+		 * imr_ifindex selects the interface by index; imr_address and
+		 * imr_multiaddr are left zeroed (INADDR_ANY).
+		 */
+		if (0 != setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &(struct ip_mreqn){ .imr_ifindex = ifindex }, sizeof (struct ip_mreqn)))
+			return errno;
+
+		return 0;
+#else
+		/*
+		 * Without ip_mreqn the legacy IP_MULTICAST_IF takes a struct
+		 * in_addr (interface address), which an index cannot portably be
+		 * mapped to here; report it rather than guess.
+		 */
+		return EOPNOTSUPP;
+#endif
+	case AF_INET6:
+		/*
+		 * IPV6_MULTICAST_IF takes the interface index as an unsigned int
+		 * (RFC 3493 sec 5.2).
+		 */
+		if (0 != setsockopt(fd, IPPROTO_IPV6, IPV6_MULTICAST_IF, &(unsigned int){ ifindex }, sizeof (unsigned int)))
+			return errno;
+
+		return 0;
+	default:
+		return EAFNOSUPPORT;
+	}
+} /* so_multicast_if() */
 
 
 #define NO_OFFSET ((size_t)-1)
