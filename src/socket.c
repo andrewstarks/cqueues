@@ -38,6 +38,23 @@
 #include <unistd.h>	/* dup(2) */
 #include <fcntl.h>      /* F_DUPFD_CLOEXEC fcntl(2) */
 #include <arpa/inet.h>	/* ntohs(3) */
+#include <net/if.h>	/* if_nametoindex(3) IFF_* -- include before <ifaddrs.h> (getifaddrs(3) BUGS) */
+
+/*
+ * getifaddrs(3) for socket.interfaces(). POSIX-unstandardized but provided by
+ * Linux, the BSDs, macOS, and Solaris; feature-detected so a platform without
+ * it (e.g. Windows) compiles and reports EOPNOTSUPP at the call rather than
+ * failing to build. man 3 getifaddrs: "If both <net/if.h> and <ifaddrs.h> are
+ * being included, <net/if.h> must be included before <ifaddrs.h>." -- honored
+ * above.
+ */
+#ifndef HAVE_GETIFADDRS
+#define HAVE_GETIFADDRS (__linux__ || __APPLE__ || __FreeBSD__ || __NetBSD__ || __OpenBSD__ || __DragonFly__ || __sun)
+#endif
+
+#if HAVE_GETIFADDRS
+#include <ifaddrs.h>	/* struct ifaddrs getifaddrs(3) freeifaddrs(3) */
+#endif
 
 #include <openssl/ssl.h> /* SSL_CTX, SSL_CTX_free(), SSL_CTX_up_ref(), SSL, SSL_up_ref() */
 #include <openssl/crypto.h> /* CRYPTO_LOCK_SSL CRYPTO_add() */
@@ -339,6 +356,7 @@ static size_t iov_trimcrlf(struct iovec *iov, _Bool chomp) {
 #define LSO_BUFSIZ  4096
 #define LSO_MAXLINE 4096
 #define LSO_INFSIZ  ((size_t)-1)
+#define LSO_DGRAMSIZ 65535 /* default sock:recvfrom() buffer: a single UDP datagram's maximum payload */
 
 #define LSO_LINEBUF   0x01
 #define LSO_FULLBUF   0x02
@@ -665,6 +683,31 @@ static struct so_options lso_checkopts(lua_State *L, int index) {
 
 	if (lso_altfield(L, index, "oobinline", "sin_oobinline"))
 		opts.sin_oobinline = lso_popbool(L);
+
+	if (lso_altfield(L, index, "multicast_ttl", "multicast_hops", "sin_mcast_ttl")) {
+		opts.sin_mcast_ttl = luaL_checkint(L, -1);
+		lua_pop(L, 1);
+	}
+
+	if (lso_altfield(L, index, "multicast_loop", "sin_mcast_loop"))
+		opts.sin_mcast_loop = lso_popbool(L);
+
+	if (lso_altfield(L, index, "multicast_if", "sin_mcast_if")) {
+		if (lua_type(L, -1) == LUA_TSTRING) {
+			const char *ifname = lua_tostring(L, -1);
+			unsigned int ifindex = if_nametoindex(ifname);
+
+			/* if_nametoindex(3) returns 0 for an unknown interface */
+			if (ifindex == 0)
+				luaL_argerror(L, index, lua_pushfstring(L, "%s: no such interface", ifname));
+
+			opts.sin_mcast_if = ifindex;
+		} else {
+			opts.sin_mcast_if = luaL_checkint(L, -1);
+		}
+
+		lua_pop(L, 1);
+	}
 
 	if (lso_altfield(L, index, "nonblock", "fd_nonblock"))
 		opts.fd_nonblock = lso_popbool(L);
@@ -1380,6 +1423,96 @@ error:
 
 	return 3;
 } /* lso_pair() */
+
+
+/*
+ * socket.interfaces() lists the host's interfaces via getifaddrs(3), the
+ * discovery half of interface-scoped multicast: the name or index of a
+ * multicast-capable interface feeds sock:join() or the .multicast_if option, so
+ * a caller can pick a link rather than rely on the kernel's default interface.
+ * getifaddrs(3) returns one node per (interface, address); we fold them into a
+ * name-keyed table, taking the interface's flags/index once and accumulating
+ * its AF_INET/AF_INET6 addresses into a .addrs array (other families -- e.g. the
+ * AF_LINK/AF_PACKET link-layer node -- are skipped, but the interface still
+ * appears). Which interfaces to actually join is policy left to the caller.
+ */
+static lso_nargs_t lso_interfaces(lua_State *L) {
+#if HAVE_GETIFADDRS
+	struct ifaddrs *ifs, *ifa;
+	int top;
+
+	if (0 != getifaddrs(&ifs)) {
+		lua_pushnil(L);
+		lua_pushinteger(L, errno);
+
+		return 2;
+	}
+
+	lua_newtable(L);
+	top = lua_gettop(L);
+
+	for (ifa = ifs; ifa; ifa = ifa->ifa_next) {
+		int family = (ifa->ifa_addr)? ifa->ifa_addr->sa_family : AF_UNSPEC;
+
+		/* fetch-or-create the per-interface entry, keyed by name */
+		lua_getfield(L, top, ifa->ifa_name);
+
+		if (lua_isnil(L, -1)) {
+			lua_pop(L, 1);
+
+			lua_newtable(L);
+
+			lua_pushstring(L, ifa->ifa_name);
+			lua_setfield(L, -2, "name");
+			lua_pushinteger(L, if_nametoindex(ifa->ifa_name));
+			lua_setfield(L, -2, "index");
+
+			lua_pushboolean(L, !!(ifa->ifa_flags & IFF_UP));
+			lua_setfield(L, -2, "up");
+			lua_pushboolean(L, !!(ifa->ifa_flags & IFF_RUNNING));
+			lua_setfield(L, -2, "running");
+			lua_pushboolean(L, !!(ifa->ifa_flags & IFF_LOOPBACK));
+			lua_setfield(L, -2, "loopback");
+			lua_pushboolean(L, !!(ifa->ifa_flags & IFF_MULTICAST));
+			lua_setfield(L, -2, "multicast");
+			lua_pushboolean(L, !!(ifa->ifa_flags & IFF_BROADCAST));
+			lua_setfield(L, -2, "broadcast");
+			lua_pushboolean(L, !!(ifa->ifa_flags & IFF_POINTOPOINT));
+			lua_setfield(L, -2, "pointopoint");
+
+			lua_newtable(L);
+			lua_setfield(L, -2, "addrs");
+
+			lua_pushvalue(L, -1);
+			lua_setfield(L, top, ifa->ifa_name);
+		}
+
+		if (family == AF_INET || family == AF_INET6) {
+			lua_getfield(L, -1, "addrs");
+
+			lua_newtable(L);
+			lua_pushinteger(L, family);
+			lua_setfield(L, -2, "family");
+			lua_pushstring(L, sa_ntoa(ifa->ifa_addr));
+			lua_setfield(L, -2, "addr");
+
+			lua_rawseti(L, -2, lua_rawlen(L, -2) + 1);
+			lua_pop(L, 1); /* addrs */
+		}
+
+		lua_pop(L, 1); /* interface entry */
+	}
+
+	freeifaddrs(ifs);
+
+	return 1;
+#else
+	lua_pushnil(L);
+	lua_pushinteger(L, EOPNOTSUPP);
+
+	return 2;
+#endif
+} /* lso_interfaces() */
 
 
 static int lso_checkvbuf(struct lua_State *L, int index) {
@@ -2506,6 +2639,140 @@ error:
 } /* lso_recvfd2() */
 
 
+/*
+ * sock:sendto(data, host, port) / sock:recvfrom([maxlen]) carry the peer
+ * address explicitly, for unconnected datagram sockets where send/recv have no
+ * fixed peer. They map to sendmsg(2)/recvmsg(2) with msg_name set: on send it
+ * is the destination address (POSIX sendmsg, "msg_name ... specifies the
+ * address of the target"); on receive recvmsg fills it with the source address
+ * of the datagram when the socket is unconnected (POSIX recvmsg / man 2
+ * recvmsg). The source address is what makes RFC 6762 sec 6's "silently ignore
+ * [responses] whose source UDP port is not 5353" filter enforceable from Lua.
+ *
+ * Both bypass the stream read/write buffers -- datagram I/O is message-framed,
+ * not a byte stream -- mirroring sock:sendfd/sock:recvfd. The destination host
+ * is parsed with sa_pton() (its family selecting AF_INET vs AF_INET6) and the
+ * port written with sa_port(); the source is rendered back with sa_ntop()/
+ * sa_port(). The whole string is sent as one datagram; sendmsg does not require
+ * msg_name's embedded sockaddr length (it uses msg_namelen), unlike the group
+ * address embedded in sock:join's group_req.
+ */
+static lso_nargs_t lso_sendto(lua_State *L) {
+	struct luasocket *S = lso_checkself(L, 1);
+	const void *src;
+	size_t len;
+	const char *host;
+	int port;
+	struct sockaddr_storage dst;
+	struct iovec iov;
+	struct msghdr msg;
+	int error;
+
+	if ((error = lso_prepsnd(L, S)))
+		goto error;
+
+	src = luaL_checklstring(L, 2, &len);
+	host = luaL_checkstring(L, 3);
+	port = luaL_checkint(L, 4);
+
+	luaL_argcheck(L, port >= 0 && port <= 65535, 4, "port out of range");
+
+	memset(&dst, 0, sizeof dst);
+
+	if (!sa_pton(&dst, sizeof dst, host, NULL, &error))
+		luaL_argerror(L, 3, lua_pushfstring(L, "%s: unable to parse address (%s)", host, cqs_strerror(error)));
+
+	*sa_port(&dst, SA_PORT_NONE, NULL) = htons(port);
+
+	iov.iov_base = (void *)src;
+	iov.iov_len = len;
+
+	memset(&msg, 0, sizeof msg);
+	msg.msg_name = &dst;
+	msg.msg_namelen = af_len(dst.ss_family);
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+
+	so_clear(S->socket);
+
+	if ((error = so_sendmsg(S->socket, &msg, 0)))
+		goto error;
+
+	lua_pushboolean(L, 1);
+
+	return 1;
+error:
+	lua_pushnil(L);
+	lua_pushinteger(L, error);
+
+	return 2;
+} /* lso_sendto() */
+
+
+static lso_nargs_t lso_recvfrom(lua_State *L) {
+	struct luasocket *S = lso_checkself(L, 1);
+	size_t bufsiz = luaL_optunsigned(L, 2, LSO_DGRAMSIZ);
+	struct sockaddr_storage from;
+	struct iovec iov;
+	struct msghdr msg;
+	int error;
+
+	if ((error = lso_preprcv(L, S)))
+		goto error;
+
+	if ((error = fifo_grow(&S->ibuf.fifo, bufsiz)))
+		goto error;
+
+	fifo_wvec(&S->ibuf.fifo, &iov, 1);
+
+	/*
+	 * fifo_wvec() exposes the whole writable region, which may exceed maxlen
+	 * once the buffer has grown; cap the read so maxlen is actually honored
+	 * (and so an over-long datagram truncates instead of overrunning it).
+	 */
+	if (iov.iov_len > bufsiz)
+		iov.iov_len = bufsiz;
+
+	memset(&from, 0, sizeof from);
+
+	memset(&msg, 0, sizeof msg);
+	msg.msg_name = &from;
+	msg.msg_namelen = sizeof from;
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+
+	if ((error = so_recvmsg(S->socket, &msg, 0)))
+		goto error;
+
+	/*
+	 * A datagram larger than the buffer is truncated, the excess discarded
+	 * (man 2 recvmsg, MSG_TRUNC); surface that honestly rather than return a
+	 * silently shortened message. The default buffer holds any UDP datagram,
+	 * so this only bites a caller-supplied maxlen that is too small.
+	 */
+	if (msg.msg_flags & MSG_TRUNC) {
+		error = ENOBUFS;
+
+		goto error;
+	}
+
+	if (msg.msg_iovlen > 0 && msg.msg_iov[0].iov_len > 0)
+		lua_pushlstring(L, msg.msg_iov[0].iov_base, msg.msg_iov[0].iov_len);
+	else
+		lua_pushliteral(L, "");
+
+	lua_pushstring(L, sa_ntoa(&from));
+	lua_pushinteger(L, ntohs(*sa_port(&from, SA_PORT_NONE, NULL)));
+
+	return 3;
+error:
+	lua_pushnil(L);
+	lua_pushinteger(L, lso_asserterror(error));
+
+	return 2;
+} /* lso_recvfrom() */
+
+
 static lso_nargs_t lso_pack4(lua_State *L) {
 	struct luasocket *S = lso_checkself(L, 1);
 	lua_Number value;
@@ -2878,6 +3145,70 @@ static lso_nargs_t lso_localname(lua_State *L) {
 } /* lso_localname() */
 
 
+/*
+ * The optional interface argument of sock:join()/sock:leave() is a name --
+ * resolved with if_nametoindex(3), an unknown name rejected up front -- or a
+ * numeric index, exactly as the .multicast_if option parses it. Absent (nil or
+ * omitted) it is index 0: the kernel chooses the interface (RFC 1112 sec 6.1,
+ * RFC 3493 sec 5.2). The family-aware setsockopt and any kernel rejection live
+ * in so_join()/so_leave().
+ */
+static unsigned int lso_checkifindex(lua_State *L, int index) {
+	if (lua_isnoneornil(L, index))
+		return 0;
+
+	if (lua_type(L, index) == LUA_TSTRING) {
+		const char *ifname = lua_tostring(L, index);
+		unsigned int ifindex = if_nametoindex(ifname);
+
+		/* if_nametoindex(3) returns 0 for an unknown interface */
+		if (ifindex == 0)
+			luaL_argerror(L, index, lua_pushfstring(L, "%s: no such interface", ifname));
+
+		return ifindex;
+	}
+
+	return (unsigned int)luaL_checkint(L, index);
+} /* lso_checkifindex() */
+
+
+static lso_nargs_t lso_membership(lua_State *L, _Bool join) {
+	struct luasocket *S = lso_checkself(L, 1);
+	const char *group = luaL_checkstring(L, 2);
+	struct sockaddr_storage grp;
+	unsigned int ifindex;
+	int error;
+
+	memset(&grp, 0, sizeof grp);
+
+	if (!sa_pton(&grp, sizeof grp, group, NULL, &error))
+		luaL_argerror(L, 2, lua_pushfstring(L, "%s: unable to parse multicast group (%s)", group, cqs_strerror(error)));
+
+	ifindex = lso_checkifindex(L, 3);
+
+	if ((error = (join)? so_join(S->socket, (struct sockaddr *)&grp, ifindex) : so_leave(S->socket, (struct sockaddr *)&grp, ifindex))) {
+		lua_pushnil(L);
+		lua_pushinteger(L, error);
+
+		return 2;
+	}
+
+	lua_pushboolean(L, 1);
+
+	return 1;
+} /* lso_membership() */
+
+
+static lso_nargs_t lso_join(lua_State *L) {
+	return lso_membership(L, 1);
+} /* lso_join() */
+
+
+static lso_nargs_t lso_leave(lua_State *L) {
+	return lso_membership(L, 0);
+} /* lso_leave() */
+
+
 static lso_nargs_t lso_stat(lua_State *L) {
 	struct luasocket *S = lso_checkself(L, 1);
 	const struct so_stat *st = so_stat(S->socket);
@@ -2995,6 +3326,8 @@ static luaL_Reg lso_methods[] = {
 	{ "pending",    &lso_pending },
 	{ "sendfd",     &lso_sendfd3 },
 	{ "recvfd",     &lso_recvfd2 },
+	{ "sendto",     &lso_sendto },
+	{ "recvfrom",   &lso_recvfrom },
 	{ "pack",       &lso_pack4 },
 	{ "unpack",     &lso_unpack2 },
 	{ "fill",       &lso_fill2 },
@@ -3009,6 +3342,8 @@ static luaL_Reg lso_methods[] = {
 	{ "peereid",    &lso_peereid },
 	{ "peerpid",    &lso_peerpid },
 	{ "localname",  &lso_localname },
+	{ "join",       &lso_join },
+	{ "leave",      &lso_leave },
 	{ "stat",       &lso_stat },
 	{ "close",      &lso_close },
 	{ 0, 0 }
@@ -3027,6 +3362,7 @@ static luaL_Reg lso_globals[] = {
 	{ "dup",        &lso_dup },
 	{ "fdopen",     &lso_fdopen },
 	{ "pair",       &lso_pair },
+	{ "interfaces", &lso_interfaces },
 	{ "type",       &lso_type },
 	{ "interpose",  &lso_interpose },
 	{ "setvbuf",    &lso_setvbuf2 },

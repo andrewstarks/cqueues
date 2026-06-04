@@ -29,6 +29,7 @@
 #include <time.h>        /* time_t */
 #include <string.h>      /* memcpy(3) */
 #include <errno.h>       /* EAFNOSUPPORT */
+#include <limits.h>      /* INT_MIN */
 
 #include <sys/types.h>   /* socklen_t in_port_t uid_t gid_t pid_t */
 #include <sys/uio.h>     /* struct iovec */
@@ -156,6 +157,26 @@ struct so_options {
 	_Bool sin_nopush;
 	_Bool sin_oobinline;
 
+	/*
+	 * IP_MULTICAST_TTL / IPV6_MULTICAST_HOPS for outgoing multicast.
+	 * SO_MCAST_TTL_DEFAULT means leave the kernel default untouched.
+	 */
+	int sin_mcast_ttl;
+
+	/*
+	 * IP_MULTICAST_LOOP / IPV6_MULTICAST_LOOP for outgoing multicast.
+	 * SO_MCAST_LOOP_DEFAULT means leave the kernel default untouched;
+	 * otherwise 0 disables and 1 enables loopback of locally-sent datagrams.
+	 */
+	int sin_mcast_loop;
+
+	/*
+	 * IP_MULTICAST_IF / IPV6_MULTICAST_IF for outgoing multicast: the index
+	 * of the interface to send from. SO_MCAST_IF_DEFAULT means leave the
+	 * kernel default untouched.
+	 */
+	int sin_mcast_if;
+
 	enum {
 		SO_V6ONLY_DEFAULT = 0, /* system default */
 		SO_V6ONLY_ENABLE  = 1,
@@ -184,7 +205,13 @@ struct so_options {
 
 #define SO_OPTS_TLS_HOSTNAME ((char *)1) /* place holder for peer host name */
 
-#define so_opts(...)	(&(struct so_options){ .sin_reuseaddr = 1, .sin_v6only = SO_V6ONLY_DEFAULT, .fd_nonblock = 1, .fd_cloexec = 1, .fd_nosigpipe = 1, .tls_sendname = SO_OPTS_TLS_HOSTNAME, .st_time = 1, __VA_ARGS__ })
+#define SO_MCAST_TTL_DEFAULT INT_MIN /* sentinel: leave the kernel multicast TTL/hops default as-is */
+
+#define SO_MCAST_LOOP_DEFAULT INT_MIN /* sentinel: leave the kernel multicast loopback default as-is */
+
+#define SO_MCAST_IF_DEFAULT INT_MIN /* sentinel: leave the kernel multicast interface default as-is */
+
+#define so_opts(...)	(&(struct so_options){ .sin_reuseaddr = 1, .sin_v6only = SO_V6ONLY_DEFAULT, .sin_mcast_ttl = SO_MCAST_TTL_DEFAULT, .sin_mcast_loop = SO_MCAST_LOOP_DEFAULT, .sin_mcast_if = SO_MCAST_IF_DEFAULT, .fd_nonblock = 1, .fd_cloexec = 1, .fd_nosigpipe = 1, .tls_sendname = SO_OPTS_TLS_HOSTNAME, .st_time = 1, __VA_ARGS__ })
 
 static inline _Bool so_isbool(const so_optional v) {
 	return v.type == SO_OPT_BOOLEAN;
@@ -494,6 +521,12 @@ int so_v6only(int, _Bool);
 
 int so_oobinline(int, _Bool);
 
+int so_multicast_ttl(int, int /* family */, int /* ttl */);
+
+int so_multicast_loop(int, int /* family */, int /* enable */);
+
+int so_multicast_if(int, int /* family */, int /* ifindex */);
+
 #define SO_F_CLOEXEC   0x0001
 #define SO_F_NONBLOCK  0x0002
 #define SO_F_REUSEADDR 0x0004
@@ -548,6 +581,10 @@ int so_family(struct socket *, int *);
 int so_localaddr(struct socket *, void *, socklen_t *);
 
 int so_remoteaddr(struct socket *, void *, socklen_t *);
+
+int so_join(struct socket *, const struct sockaddr * /* group */, unsigned int /* ifindex */);
+
+int so_leave(struct socket *, const struct sockaddr * /* group */, unsigned int /* ifindex */);
 
 int so_connect(struct socket *);
 

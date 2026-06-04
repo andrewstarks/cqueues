@@ -810,6 +810,24 @@ int so_socket(int domain, int type, const struct so_options *opts, int *_error) 
 	if ((error = so_setfl(fd, flags, mask, need)))
 		goto error;
 
+	if (opts->sin_mcast_ttl != SO_MCAST_TTL_DEFAULT
+	&&  (domain == AF_INET || domain == AF_INET6)) {
+		if ((error = so_multicast_ttl(fd, domain, opts->sin_mcast_ttl)))
+			goto error;
+	}
+
+	if (opts->sin_mcast_loop != SO_MCAST_LOOP_DEFAULT
+	&&  (domain == AF_INET || domain == AF_INET6)) {
+		if ((error = so_multicast_loop(fd, domain, opts->sin_mcast_loop)))
+			goto error;
+	}
+
+	if (opts->sin_mcast_if != SO_MCAST_IF_DEFAULT
+	&&  (domain == AF_INET || domain == AF_INET6)) {
+		if ((error = so_multicast_if(fd, domain, opts->sin_mcast_if)))
+			goto error;
+	}
+
 	return fd;
 syerr:
 	error = so_syerr();
@@ -1018,6 +1036,136 @@ int so_v6only(int fd, _Bool v6only) {
 int so_oobinline(int fd, _Bool oobinline) {
 	return so_setboolopt(fd, SOL_SOCKET, SO_OOBINLINE, oobinline);
 } /* so_oobinline() */
+
+
+int so_multicast_ttl(int fd, int family, int ttl) {
+	switch (family) {
+	case AF_INET:
+		/*
+		 * IP_MULTICAST_TTL specifies the TTL of outgoing IPv4 multicast
+		 * datagrams (RFC 1112 sec 6.3). Linux documents an int argument
+		 * (IP_MULTICAST_TTL(2const)) and modern macOS/BSD accept an int
+		 * and range-check 0..255; historical BSDs instead want a u_char
+		 * and EINVAL a 4-byte int. Try the int first, then retry as a
+		 * u_char only for an in-range value so a genuine out-of-range
+		 * EINVAL still surfaces.
+		 */
+		if (0 == setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &(int){ ttl }, sizeof (int)))
+			return 0;
+
+		if (errno == EINVAL && ttl >= 0 && ttl <= 255) {
+			unsigned char c = ttl;
+
+			if (0 == setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &c, sizeof c))
+				return 0;
+		}
+
+		return errno;
+	case AF_INET6:
+		/*
+		 * IPV6_MULTICAST_HOPS takes an int hop limit (RFC 3493 sec 5.2):
+		 * -1 selects the kernel default, 0..255 are used as-is, and other
+		 * values return EINVAL.
+		 */
+		if (0 != setsockopt(fd, IPPROTO_IPV6, IPV6_MULTICAST_HOPS, &(int){ ttl }, sizeof (int)))
+			return errno;
+
+		return 0;
+	default:
+		return EAFNOSUPPORT;
+	}
+} /* so_multicast_ttl() */
+
+
+int so_multicast_loop(int fd, int family, int enable) {
+	switch (family) {
+	case AF_INET:
+		/*
+		 * IP_MULTICAST_LOOP enables (1) or disables (0) loopback of
+		 * outgoing IPv4 multicast to local group members. Linux
+		 * documents an int argument; historical macOS/BSD instead want
+		 * a u_char (<netinet/in.h>: "u_char; set/get IP multicast
+		 * loopback"). Try the int first, then retry as a u_char on
+		 * EINVAL -- the only values are 0/1, so the byte fallback is
+		 * always representable.
+		 */
+		if (0 == setsockopt(fd, IPPROTO_IP, IP_MULTICAST_LOOP, &(int){ enable }, sizeof (int)))
+			return 0;
+
+		if (errno == EINVAL) {
+			unsigned char c = enable;
+
+			if (0 == setsockopt(fd, IPPROTO_IP, IP_MULTICAST_LOOP, &c, sizeof c))
+				return 0;
+		}
+
+		return errno;
+	case AF_INET6:
+		/*
+		 * IPV6_MULTICAST_LOOP takes an unsigned int (RFC 3493 sec 5.2;
+		 * <netinet6/in6.h>: "u_int"); 0 disables and 1 enables, other
+		 * values return EINVAL. Linux accepts an int of the same width,
+		 * so an unsigned int is portable to both.
+		 */
+		if (0 != setsockopt(fd, IPPROTO_IPV6, IPV6_MULTICAST_LOOP, &(unsigned int){ enable }, sizeof (unsigned int)))
+			return errno;
+
+		return 0;
+	default:
+		return EAFNOSUPPORT;
+	}
+} /* so_multicast_loop() */
+
+
+/*
+ * IP_MULTICAST_IF selects the interface for outgoing IPv4 multicast. RFC 1112
+ * sec 6.1 calls for a way to identify it but predates the sockets API; the
+ * legacy argument is a struct in_addr -- a local interface *address* -- which an
+ * interface index cannot portably be mapped to here. Selecting by interface
+ * *index* instead (matching the IPv6 model of RFC 3493 sec 5.2 and if_nametoindex(3))
+ * uses struct ip_mreqn's imr_ifindex, a Linux extension that macOS also provides
+ * (<netinet/in.h>: "Modified argument structure for IP_MULTICAST_IF, obtained
+ * from Linux ... used to specify an interface index for multicast sends"). It is
+ * feature-detected: on by default for the platforms verified to define it, and
+ * forceable elsewhere by predefining HAVE_STRUCT_IP_MREQN.
+ */
+#ifndef HAVE_STRUCT_IP_MREQN
+#define HAVE_STRUCT_IP_MREQN (__linux__ || __APPLE__)
+#endif
+
+int so_multicast_if(int fd, int family, int ifindex) {
+	switch (family) {
+	case AF_INET:
+#if HAVE_STRUCT_IP_MREQN
+		/*
+		 * imr_ifindex selects the interface by index; imr_address and
+		 * imr_multiaddr are left zeroed (INADDR_ANY).
+		 */
+		if (0 != setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &(struct ip_mreqn){ .imr_ifindex = ifindex }, sizeof (struct ip_mreqn)))
+			return errno;
+
+		return 0;
+#else
+		/*
+		 * Without ip_mreqn the legacy IP_MULTICAST_IF takes a struct
+		 * in_addr (interface address), which an index cannot portably be
+		 * mapped to here; report it rather than guess.
+		 */
+		return EOPNOTSUPP;
+#endif
+	case AF_INET6:
+		/*
+		 * IPV6_MULTICAST_IF takes the interface index as an unsigned int
+		 * (RFC 3493 sec 5.2).
+		 */
+		if (0 != setsockopt(fd, IPPROTO_IPV6, IPV6_MULTICAST_IF, &(unsigned int){ ifindex }, sizeof (unsigned int)))
+			return errno;
+
+		return 0;
+	default:
+		return EAFNOSUPPORT;
+	}
+} /* so_multicast_if() */
 
 
 #define NO_OFFSET ((size_t)-1)
@@ -2096,6 +2244,121 @@ int so_remoteaddr(struct socket *so, void *saddr, socklen_t *slen) {
 
 	return 0;
 } /* so_remoteaddr() */
+
+
+/*
+ * Group membership (sock:join / sock:leave). RFC 1112 sec 7.1 models the
+ * service as JoinHostGroup(group-address, interface) / LeaveHostGroup(...),
+ * the interface optional -- omitted, it applies to the default multicast
+ * interface (sec 6.1). RFC 3493 sec 5.2 gives the IPv6 form (IPV6_JOIN_GROUP /
+ * IPV6_LEAVE_GROUP, struct ipv6_mreq whose ipv6mr_interface is an interface
+ * index). The interface is selected by *index* across both families -- matching
+ * multicast_if and if_nametoindex(3) -- via the protocol-independent RFC 3678
+ * sec 5.1 API (MCAST_JOIN_GROUP / MCAST_LEAVE_GROUP, struct group_req:
+ * gr_interface an index, gr_group a sockaddr_storage). That API is
+ * feature-detected: on by default for the platforms verified to define it, and
+ * forceable elsewhere by predefining HAVE_STRUCT_GROUP_REQ. The classic
+ * IP_ADD_MEMBERSHIP/ip_mreq + IPV6_JOIN_GROUP/ipv6_mreq path is the fallback;
+ * there an interface index cannot be mapped to ip_mreq's imr_interface (a local
+ * in_addr), so an explicit IPv4 interface returns EOPNOTSUPP while the default
+ * (ifindex 0) leaves it INADDR_ANY (the kernel's default interface).
+ *
+ * Some BSD-derived stacks (e.g. macOS) read gr_group's sockaddr length field
+ * and EINVAL a group whose sa_len is unset -- sa_pton() leaves it 0 -- so set it
+ * where the platform's sockaddr carries one.
+ */
+#ifndef HAVE_STRUCT_GROUP_REQ
+#define HAVE_STRUCT_GROUP_REQ (__linux__ || __APPLE__)
+#endif
+
+#ifndef HAVE_SOCKADDR_SA_LEN
+#define HAVE_SOCKADDR_SA_LEN (__APPLE__ || __FreeBSD__ || __NetBSD__ || __OpenBSD__ || __DragonFly__)
+#endif
+
+static int so_membership(struct socket *so, _Bool join, const struct sockaddr *group, unsigned int ifindex) {
+	int family = group->sa_family;
+	int error;
+
+	if ((so_state(so) < SO_S_STARTTLS) && (error = so_exec(so)))
+		return error;
+
+#if HAVE_STRUCT_GROUP_REQ
+	{
+		struct group_req req;
+		int level;
+
+		switch (family) {
+		case AF_INET:
+			level = IPPROTO_IP;
+			break;
+		case AF_INET6:
+			level = IPPROTO_IPV6;
+			break;
+		default:
+			return EAFNOSUPPORT;
+		}
+
+		memset(&req, 0, sizeof req);
+		req.gr_interface = ifindex;
+		memcpy(&req.gr_group, group, af_len(family));
+#if HAVE_SOCKADDR_SA_LEN
+		((struct sockaddr *)&req.gr_group)->sa_len = af_len(family);
+#endif
+
+		if (0 != setsockopt(so->fd, level, (join)? MCAST_JOIN_GROUP : MCAST_LEAVE_GROUP, &req, sizeof req))
+			return errno;
+
+		return 0;
+	}
+#else
+	switch (family) {
+	case AF_INET: {
+		struct ip_mreq mreq;
+
+		memset(&mreq, 0, sizeof mreq);
+		mreq.imr_multiaddr = ((const struct sockaddr_in *)group)->sin_addr;
+
+		/*
+		 * Legacy ip_mreq identifies the interface by local address, not
+		 * index; an explicit index cannot portably be mapped here, so
+		 * report it rather than guess. ifindex 0 leaves imr_interface
+		 * INADDR_ANY -- the kernel's default interface (RFC 1112 sec 6.1).
+		 */
+		if (ifindex != 0)
+			return EOPNOTSUPP;
+
+		if (0 != setsockopt(so->fd, IPPROTO_IP, (join)? IP_ADD_MEMBERSHIP : IP_DROP_MEMBERSHIP, &mreq, sizeof mreq))
+			return errno;
+
+		return 0;
+	}
+	case AF_INET6: {
+		struct ipv6_mreq mreq;
+
+		memset(&mreq, 0, sizeof mreq);
+		mreq.ipv6mr_multiaddr = ((const struct sockaddr_in6 *)group)->sin6_addr;
+		mreq.ipv6mr_interface = ifindex;
+
+		if (0 != setsockopt(so->fd, IPPROTO_IPV6, (join)? IPV6_JOIN_GROUP : IPV6_LEAVE_GROUP, &mreq, sizeof mreq))
+			return errno;
+
+		return 0;
+	}
+	default:
+		return EAFNOSUPPORT;
+	}
+#endif
+} /* so_membership() */
+
+
+int so_join(struct socket *so, const struct sockaddr *group, unsigned int ifindex) {
+	return so_membership(so, 1, group, ifindex);
+} /* so_join() */
+
+
+int so_leave(struct socket *so, const struct sockaddr *group, unsigned int ifindex) {
+	return so_membership(so, 0, group, ifindex);
+} /* so_leave() */
 
 
 int so_connect(struct socket *so) {

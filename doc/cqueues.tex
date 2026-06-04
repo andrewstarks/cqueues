@@ -414,6 +414,14 @@ field & type:default & description\\\hline
 
 .oobinline & boolean:false & SO\_OOBLINE socket option \\
 
+.multicast\_ttl & number:nil & IP\_MULTICAST\_TTL for outgoing IPv4 multicast datagrams (0--255); when unset the system default (1) is left as-is \\
+
+.multicast\_hops & number:nil & IPV6\_MULTICAST\_HOPS for outgoing IPv6 multicast datagrams ($-1$ selects the kernel default, otherwise 0--255); an alias of .multicast\_ttl---both name the same value and the socket's address family selects the option actually applied \\
+
+.multicast\_loop & boolean:nil & IP\_MULTICAST\_LOOP / IPV6\_MULTICAST\_LOOP for outgoing multicast datagrams; controls whether a copy is looped back to the sending host when it belongs to the group; when unset the system default (enabled) is left as-is, and the socket's address family selects the option actually applied \\
+
+.multicast\_if & string or number:nil & IP\_MULTICAST\_IF / IPV6\_MULTICAST\_IF for outgoing multicast datagrams; selects the sending interface by name (resolved with if\_nametoindex(3)) or by index; when unset the kernel default is left as-is, and the socket's address family selects the option actually applied \\
+
 .nonblock & boolean:true & O\_NONBLOCK descriptor flag \\
 
 .cloexec & boolean:true & O\_CLOEXEC descriptor flag \\
@@ -446,6 +454,13 @@ field & type:default & description\\\hline
 
 \subsubsection[\fn{socket.pair}]{\fn{socket.pair\{ $\ldots$ \}}}
 	Like single argument form of \fn{socket.listen}, but takes a table of named arguments. See also \fn{socket.connect\{\}}.
+
+\subsubsection[\fn{socket.interfaces}]{\fn{socket.interfaces()}}
+	Enumerates the host's network interfaces via \syscall{getifaddrs(3)}. Returns a table keyed by interface name; each value is a table describing one interface with the fields \fn{.name} (string), \fn{.index} (the if\_nametoindex(3) index), the boolean flags \fn{.up}, \fn{.running}, \fn{.loopback}, \fn{.multicast}, \fn{.broadcast}, and \fn{.pointopoint}, and \fn{.addrs}, an array of its addresses---each a table with \fn{.family} (e.g.\ \fn{socket.AF\_INET} or \fn{socket.AF\_INET6}) and \fn{.addr} (the address string). Only \syscall{AF\_INET} and \syscall{AF\_INET6} addresses are listed; an interface with neither still appears, with an empty \fn{.addrs}.
+
+	This is the discovery half of interface-scoped multicast: the \fn{.name} or \fn{.index} of a \fn{.multicast} interface can be passed to \fn{socket:join} or the \fn{.multicast\_if} option to receive or send on a chosen link rather than the kernel's default. Selecting which interfaces to join is left to the caller---multicast group membership is per-interface, and the right set is a policy decision (e.g.\ skipping loopback and down interfaces).
+
+	On failure returns nil and a numeric error code. On a platform without \syscall{getifaddrs(3)} returns nil and \errno{EOPNOTSUPP}.
 
 \subsubsection[\fn{socket.setvbuf}]{\fn{socket.setvbuf(mode [, size])}}
 	Set the default output buffering mode for all new sockets. See \fn{socket:setvbuf}.
@@ -671,6 +686,20 @@ This routine bypasses I/O buffering.
 
 Returns true on success; false and an error code on failure.
 
+\subsubsection[\fn{socket:sendto}]{\fn{socket:sendto(data, host, port)}}
+Sends $data$ as a single datagram to the address $host$ (an IP address string, e.g. ``224.0.0.251'' or ``ff02::fb''; its family selects \syscall{AF\_INET} or \syscall{AF\_INET6}) and numeric $port$, via \syscall{sendmsg(2)} with the destination in \syscall{msg\_name}. This is the unconnected counterpart of \method{socket:send}: it carries the destination explicitly rather than relying on a connected peer.
+
+This routine bypasses I/O buffering.
+
+Returns true on success; on failure returns nil and a numeric error code. An unparseable $host$ or out-of-range $port$ is a Lua argument error.
+
+\subsubsection[\fn{socket:recvfrom}]{\fn{socket:recvfrom([maxlen])}}
+Receives a single datagram via \syscall{recvmsg(2)}, capturing the sender's address from \syscall{msg\_name}. The unconnected counterpart of \method{socket:recv}, returning the source so a receiver can, for example, enforce a source-port filter. $maxlen$ bounds the bytes read and defaults to 65535, the largest payload a single UDP datagram can carry.
+
+This routine bypasses I/O buffering.
+
+On success returns three values---the datagram as a string, the source IP address string, and the source port. On failure returns nil and a numeric error code. A datagram larger than $maxlen$ is truncated by the kernel and reported as \errno{ENOBUFS} rather than silently shortened; the default $maxlen$ admits any UDP datagram.
+
 \subsubsection[\fn{socket:shutdown}]{\fn{socket:shutdown(how)}}
 Simple binding to \syscall{shutdown(2)}. `how' is a string containing one or both of the flags ``r'' or ``w''.
 
@@ -708,6 +737,18 @@ Returns a number representing the PID on success, otherwise nil and a numeric er
 \subsubsection[\fn{socket:localname}]{\fn{socket:localname()}}
 
 Identical to \fn{socket:peername}, but returns the local address of the socket.
+
+\subsubsection[\fn{socket:join}]{\fn{socket:join(group [, interface])}}
+
+Joins the multicast group named by the address string $group$ (e.g. ``224.0.0.251'' or ``ff02::fb''), so the socket begins receiving datagrams sent to it. The address family of $group$ selects \syscall{IP\_ADD\_MEMBERSHIP} or \syscall{IPV6\_JOIN\_GROUP}; the socket must be of the same family.
+
+The optional $interface$ selects the interface to join on, by name (resolved with if\_nametoindex(3)) or by numeric index, matching \fn{.multicast\_if}. When omitted the interface index is 0 and the kernel chooses; note that some systems (e.g. macOS) require an explicit interface and report an error otherwise.
+
+Returns true on success. On failure---including a non-multicast or otherwise unacceptable group---returns nil and a numeric error code; an unparseable group or unknown interface name is a Lua argument error.
+
+\subsubsection[\fn{socket:leave}]{\fn{socket:leave(group [, interface])}}
+
+Drops a membership previously established with \fn{socket:join}, mapping to \syscall{IP\_DROP\_MEMBERSHIP} or \syscall{IPV6\_LEAVE\_GROUP}. The $group$ and $interface$ arguments and the return values are as for \fn{socket:join}.
 
 \subsubsection[\fn{socket:stat}]{\fn{socket:stat()}}
 
