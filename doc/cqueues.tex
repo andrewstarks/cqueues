@@ -679,6 +679,20 @@ This routine bypasses I/O buffering.
 
 Returns true on success; false and an error code on failure.
 
+\subsubsection[\fn{socket:sendto}]{\fn{socket:sendto(data, host, port)}}
+Sends $data$ as a single datagram to the address $host$ (an IP address string, e.g. ``224.0.0.251'' or ``ff02::fb''; its family selects \syscall{AF\_INET} or \syscall{AF\_INET6}) and numeric $port$, via \syscall{sendmsg(2)} with the destination in \syscall{msg\_name}. This is the unconnected counterpart of \method{socket:send}: it carries the destination explicitly rather than relying on a connected peer.
+
+This routine bypasses I/O buffering.
+
+Returns true on success; on failure returns nil and a numeric error code. An unparseable $host$ or out-of-range $port$ is a Lua argument error.
+
+\subsubsection[\fn{socket:recvfrom}]{\fn{socket:recvfrom([maxlen])}}
+Receives a single datagram via \syscall{recvmsg(2)}, capturing the sender's address from \syscall{msg\_name}. The unconnected counterpart of \method{socket:recv}, returning the source so a receiver can, for example, enforce a source-port filter. $maxlen$ bounds the bytes read and defaults to 65535, the largest payload a single UDP datagram can carry.
+
+This routine bypasses I/O buffering.
+
+On success returns three values---the datagram as a string, the source IP address string, and the source port. On failure returns nil and a numeric error code. A datagram larger than $maxlen$ is truncated by the kernel and reported as \errno{ENOBUFS} rather than silently shortened; the default $maxlen$ admits any UDP datagram.
+
 \subsubsection[\fn{socket:shutdown}]{\fn{socket:shutdown(how)}}
 Simple binding to \syscall{shutdown(2)}. `how' is a string containing one or both of the flags ``r'' or ``w''.
 

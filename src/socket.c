@@ -340,6 +340,7 @@ static size_t iov_trimcrlf(struct iovec *iov, _Bool chomp) {
 #define LSO_BUFSIZ  4096
 #define LSO_MAXLINE 4096
 #define LSO_INFSIZ  ((size_t)-1)
+#define LSO_DGRAMSIZ 65535 /* default sock:recvfrom() buffer: a single UDP datagram's maximum payload */
 
 #define LSO_LINEBUF   0x01
 #define LSO_FULLBUF   0x02
@@ -2532,6 +2533,140 @@ error:
 } /* lso_recvfd2() */
 
 
+/*
+ * sock:sendto(data, host, port) / sock:recvfrom([maxlen]) carry the peer
+ * address explicitly, for unconnected datagram sockets where send/recv have no
+ * fixed peer. They map to sendmsg(2)/recvmsg(2) with msg_name set: on send it
+ * is the destination address (POSIX sendmsg, "msg_name ... specifies the
+ * address of the target"); on receive recvmsg fills it with the source address
+ * of the datagram when the socket is unconnected (POSIX recvmsg / man 2
+ * recvmsg). The source address is what makes RFC 6762 sec 6's "silently ignore
+ * [responses] whose source UDP port is not 5353" filter enforceable from Lua.
+ *
+ * Both bypass the stream read/write buffers -- datagram I/O is message-framed,
+ * not a byte stream -- mirroring sock:sendfd/sock:recvfd. The destination host
+ * is parsed with sa_pton() (its family selecting AF_INET vs AF_INET6) and the
+ * port written with sa_port(); the source is rendered back with sa_ntop()/
+ * sa_port(). The whole string is sent as one datagram; sendmsg does not require
+ * msg_name's embedded sockaddr length (it uses msg_namelen), unlike the group
+ * address embedded in sock:join's group_req.
+ */
+static lso_nargs_t lso_sendto(lua_State *L) {
+	struct luasocket *S = lso_checkself(L, 1);
+	const void *src;
+	size_t len;
+	const char *host;
+	int port;
+	struct sockaddr_storage dst;
+	struct iovec iov;
+	struct msghdr msg;
+	int error;
+
+	if ((error = lso_prepsnd(L, S)))
+		goto error;
+
+	src = luaL_checklstring(L, 2, &len);
+	host = luaL_checkstring(L, 3);
+	port = luaL_checkint(L, 4);
+
+	luaL_argcheck(L, port >= 0 && port <= 65535, 4, "port out of range");
+
+	memset(&dst, 0, sizeof dst);
+
+	if (!sa_pton(&dst, sizeof dst, host, NULL, &error))
+		luaL_argerror(L, 3, lua_pushfstring(L, "%s: unable to parse address (%s)", host, cqs_strerror(error)));
+
+	*sa_port(&dst, SA_PORT_NONE, NULL) = htons(port);
+
+	iov.iov_base = (void *)src;
+	iov.iov_len = len;
+
+	memset(&msg, 0, sizeof msg);
+	msg.msg_name = &dst;
+	msg.msg_namelen = af_len(dst.ss_family);
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+
+	so_clear(S->socket);
+
+	if ((error = so_sendmsg(S->socket, &msg, 0)))
+		goto error;
+
+	lua_pushboolean(L, 1);
+
+	return 1;
+error:
+	lua_pushnil(L);
+	lua_pushinteger(L, error);
+
+	return 2;
+} /* lso_sendto() */
+
+
+static lso_nargs_t lso_recvfrom(lua_State *L) {
+	struct luasocket *S = lso_checkself(L, 1);
+	size_t bufsiz = luaL_optunsigned(L, 2, LSO_DGRAMSIZ);
+	struct sockaddr_storage from;
+	struct iovec iov;
+	struct msghdr msg;
+	int error;
+
+	if ((error = lso_preprcv(L, S)))
+		goto error;
+
+	if ((error = fifo_grow(&S->ibuf.fifo, bufsiz)))
+		goto error;
+
+	fifo_wvec(&S->ibuf.fifo, &iov, 1);
+
+	/*
+	 * fifo_wvec() exposes the whole writable region, which may exceed maxlen
+	 * once the buffer has grown; cap the read so maxlen is actually honored
+	 * (and so an over-long datagram truncates instead of overrunning it).
+	 */
+	if (iov.iov_len > bufsiz)
+		iov.iov_len = bufsiz;
+
+	memset(&from, 0, sizeof from);
+
+	memset(&msg, 0, sizeof msg);
+	msg.msg_name = &from;
+	msg.msg_namelen = sizeof from;
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+
+	if ((error = so_recvmsg(S->socket, &msg, 0)))
+		goto error;
+
+	/*
+	 * A datagram larger than the buffer is truncated, the excess discarded
+	 * (man 2 recvmsg, MSG_TRUNC); surface that honestly rather than return a
+	 * silently shortened message. The default buffer holds any UDP datagram,
+	 * so this only bites a caller-supplied maxlen that is too small.
+	 */
+	if (msg.msg_flags & MSG_TRUNC) {
+		error = ENOBUFS;
+
+		goto error;
+	}
+
+	if (msg.msg_iovlen > 0 && msg.msg_iov[0].iov_len > 0)
+		lua_pushlstring(L, msg.msg_iov[0].iov_base, msg.msg_iov[0].iov_len);
+	else
+		lua_pushliteral(L, "");
+
+	lua_pushstring(L, sa_ntoa(&from));
+	lua_pushinteger(L, ntohs(*sa_port(&from, SA_PORT_NONE, NULL)));
+
+	return 3;
+error:
+	lua_pushnil(L);
+	lua_pushinteger(L, lso_asserterror(error));
+
+	return 2;
+} /* lso_recvfrom() */
+
+
 static lso_nargs_t lso_pack4(lua_State *L) {
 	struct luasocket *S = lso_checkself(L, 1);
 	lua_Number value;
@@ -3085,6 +3220,8 @@ static luaL_Reg lso_methods[] = {
 	{ "pending",    &lso_pending },
 	{ "sendfd",     &lso_sendfd3 },
 	{ "recvfd",     &lso_recvfd2 },
+	{ "sendto",     &lso_sendto },
+	{ "recvfrom",   &lso_recvfrom },
 	{ "pack",       &lso_pack4 },
 	{ "unpack",     &lso_unpack2 },
 	{ "fill",       &lso_fill2 },
