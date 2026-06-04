@@ -455,6 +455,13 @@ field & type:default & description\\\hline
 \subsubsection[\fn{socket.pair}]{\fn{socket.pair\{ $\ldots$ \}}}
 	Like single argument form of \fn{socket.listen}, but takes a table of named arguments. See also \fn{socket.connect\{\}}.
 
+\subsubsection[\fn{socket.interfaces}]{\fn{socket.interfaces()}}
+	Enumerates the host's network interfaces via \syscall{getifaddrs(3)}. Returns a table keyed by interface name; each value is a table describing one interface with the fields \fn{.name} (string), \fn{.index} (the if\_nametoindex(3) index), the boolean flags \fn{.up}, \fn{.running}, \fn{.loopback}, \fn{.multicast}, \fn{.broadcast}, and \fn{.pointopoint}, and \fn{.addrs}, an array of its addresses---each a table with \fn{.family} (e.g.\ \fn{socket.AF\_INET} or \fn{socket.AF\_INET6}) and \fn{.addr} (the address string). Only \syscall{AF\_INET} and \syscall{AF\_INET6} addresses are listed; an interface with neither still appears, with an empty \fn{.addrs}.
+
+	This is the discovery half of interface-scoped multicast: the \fn{.name} or \fn{.index} of a \fn{.multicast} interface can be passed to \fn{socket:join} or the \fn{.multicast\_if} option to receive or send on a chosen link rather than the kernel's default. Selecting which interfaces to join is left to the caller---multicast group membership is per-interface, and the right set is a policy decision (e.g.\ skipping loopback and down interfaces).
+
+	On failure returns nil and a numeric error code. On a platform without \syscall{getifaddrs(3)} returns nil and \errno{EOPNOTSUPP}.
+
 \subsubsection[\fn{socket.setvbuf}]{\fn{socket.setvbuf(mode [, size])}}
 	Set the default output buffering mode for all new sockets. See \fn{socket:setvbuf}.
 

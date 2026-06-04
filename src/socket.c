@@ -38,7 +38,23 @@
 #include <unistd.h>	/* dup(2) */
 #include <fcntl.h>      /* F_DUPFD_CLOEXEC fcntl(2) */
 #include <arpa/inet.h>	/* ntohs(3) */
-#include <net/if.h>	/* if_nametoindex(3) */
+#include <net/if.h>	/* if_nametoindex(3) IFF_* -- include before <ifaddrs.h> (getifaddrs(3) BUGS) */
+
+/*
+ * getifaddrs(3) for socket.interfaces(). POSIX-unstandardized but provided by
+ * Linux, the BSDs, macOS, and Solaris; feature-detected so a platform without
+ * it (e.g. Windows) compiles and reports EOPNOTSUPP at the call rather than
+ * failing to build. man 3 getifaddrs: "If both <net/if.h> and <ifaddrs.h> are
+ * being included, <net/if.h> must be included before <ifaddrs.h>." -- honored
+ * above.
+ */
+#ifndef HAVE_GETIFADDRS
+#define HAVE_GETIFADDRS (__linux__ || __APPLE__ || __FreeBSD__ || __NetBSD__ || __OpenBSD__ || __DragonFly__ || __sun)
+#endif
+
+#if HAVE_GETIFADDRS
+#include <ifaddrs.h>	/* struct ifaddrs getifaddrs(3) freeifaddrs(3) */
+#endif
 
 #include <openssl/ssl.h> /* SSL_CTX, SSL_CTX_free(), SSL_CTX_up_ref(), SSL, SSL_up_ref() */
 #include <openssl/crypto.h> /* CRYPTO_LOCK_SSL CRYPTO_add() */
@@ -1407,6 +1423,96 @@ error:
 
 	return 3;
 } /* lso_pair() */
+
+
+/*
+ * socket.interfaces() lists the host's interfaces via getifaddrs(3), the
+ * discovery half of interface-scoped multicast: the name or index of a
+ * multicast-capable interface feeds sock:join() or the .multicast_if option, so
+ * a caller can pick a link rather than rely on the kernel's default interface.
+ * getifaddrs(3) returns one node per (interface, address); we fold them into a
+ * name-keyed table, taking the interface's flags/index once and accumulating
+ * its AF_INET/AF_INET6 addresses into a .addrs array (other families -- e.g. the
+ * AF_LINK/AF_PACKET link-layer node -- are skipped, but the interface still
+ * appears). Which interfaces to actually join is policy left to the caller.
+ */
+static lso_nargs_t lso_interfaces(lua_State *L) {
+#if HAVE_GETIFADDRS
+	struct ifaddrs *ifs, *ifa;
+	int top;
+
+	if (0 != getifaddrs(&ifs)) {
+		lua_pushnil(L);
+		lua_pushinteger(L, errno);
+
+		return 2;
+	}
+
+	lua_newtable(L);
+	top = lua_gettop(L);
+
+	for (ifa = ifs; ifa; ifa = ifa->ifa_next) {
+		int family = (ifa->ifa_addr)? ifa->ifa_addr->sa_family : AF_UNSPEC;
+
+		/* fetch-or-create the per-interface entry, keyed by name */
+		lua_getfield(L, top, ifa->ifa_name);
+
+		if (lua_isnil(L, -1)) {
+			lua_pop(L, 1);
+
+			lua_newtable(L);
+
+			lua_pushstring(L, ifa->ifa_name);
+			lua_setfield(L, -2, "name");
+			lua_pushinteger(L, if_nametoindex(ifa->ifa_name));
+			lua_setfield(L, -2, "index");
+
+			lua_pushboolean(L, !!(ifa->ifa_flags & IFF_UP));
+			lua_setfield(L, -2, "up");
+			lua_pushboolean(L, !!(ifa->ifa_flags & IFF_RUNNING));
+			lua_setfield(L, -2, "running");
+			lua_pushboolean(L, !!(ifa->ifa_flags & IFF_LOOPBACK));
+			lua_setfield(L, -2, "loopback");
+			lua_pushboolean(L, !!(ifa->ifa_flags & IFF_MULTICAST));
+			lua_setfield(L, -2, "multicast");
+			lua_pushboolean(L, !!(ifa->ifa_flags & IFF_BROADCAST));
+			lua_setfield(L, -2, "broadcast");
+			lua_pushboolean(L, !!(ifa->ifa_flags & IFF_POINTOPOINT));
+			lua_setfield(L, -2, "pointopoint");
+
+			lua_newtable(L);
+			lua_setfield(L, -2, "addrs");
+
+			lua_pushvalue(L, -1);
+			lua_setfield(L, top, ifa->ifa_name);
+		}
+
+		if (family == AF_INET || family == AF_INET6) {
+			lua_getfield(L, -1, "addrs");
+
+			lua_newtable(L);
+			lua_pushinteger(L, family);
+			lua_setfield(L, -2, "family");
+			lua_pushstring(L, sa_ntoa(ifa->ifa_addr));
+			lua_setfield(L, -2, "addr");
+
+			lua_rawseti(L, -2, lua_rawlen(L, -2) + 1);
+			lua_pop(L, 1); /* addrs */
+		}
+
+		lua_pop(L, 1); /* interface entry */
+	}
+
+	freeifaddrs(ifs);
+
+	return 1;
+#else
+	lua_pushnil(L);
+	lua_pushinteger(L, EOPNOTSUPP);
+
+	return 2;
+#endif
+} /* lso_interfaces() */
 
 
 static int lso_checkvbuf(struct lua_State *L, int index) {
@@ -3256,6 +3362,7 @@ static luaL_Reg lso_globals[] = {
 	{ "dup",        &lso_dup },
 	{ "fdopen",     &lso_fdopen },
 	{ "pair",       &lso_pair },
+	{ "interfaces", &lso_interfaces },
 	{ "type",       &lso_type },
 	{ "interpose",  &lso_interpose },
 	{ "setvbuf",    &lso_setvbuf2 },
