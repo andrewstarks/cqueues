@@ -717,6 +717,18 @@ Returns a number representing the PID on success, otherwise nil and a numeric er
 
 Identical to \fn{socket:peername}, but returns the local address of the socket.
 
+\subsubsection[\fn{socket:join}]{\fn{socket:join(group [, interface])}}
+
+Joins the multicast group named by the address string $group$ (e.g. ``224.0.0.251'' or ``ff02::fb''), so the socket begins receiving datagrams sent to it. The address family of $group$ selects \syscall{IP\_ADD\_MEMBERSHIP} or \syscall{IPV6\_JOIN\_GROUP}; the socket must be of the same family.
+
+The optional $interface$ selects the interface to join on, by name (resolved with if\_nametoindex(3)) or by numeric index, matching \fn{.multicast\_if}. When omitted the interface index is 0 and the kernel chooses; note that some systems (e.g. macOS) require an explicit interface and report an error otherwise.
+
+Returns true on success. On failure---including a non-multicast or otherwise unacceptable group---returns nil and a numeric error code; an unparseable group or unknown interface name is a Lua argument error.
+
+\subsubsection[\fn{socket:leave}]{\fn{socket:leave(group [, interface])}}
+
+Drops a membership previously established with \fn{socket:join}, mapping to \syscall{IP\_DROP\_MEMBERSHIP} or \syscall{IPV6\_LEAVE\_GROUP}. The $group$ and $interface$ arguments and the return values are as for \fn{socket:join}.
+
 \subsubsection[\fn{socket:stat}]{\fn{socket:stat()}}
 
 Returns a table containing two subtables, `sent' and `rcvd', which each have three fields---.count for the number of bytes sent or received, a boolean .eof  signaling whether input or output has been shutdown, and .time logging the last send or receive operation.

@@ -582,6 +582,10 @@ int so_localaddr(struct socket *, void *, socklen_t *);
 
 int so_remoteaddr(struct socket *, void *, socklen_t *);
 
+int so_join(struct socket *, const struct sockaddr * /* group */, unsigned int /* ifindex */);
+
+int so_leave(struct socket *, const struct sockaddr * /* group */, unsigned int /* ifindex */);
+
 int so_connect(struct socket *);
 
 int so_listen(struct socket *);

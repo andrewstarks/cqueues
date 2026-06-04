@@ -2246,6 +2246,121 @@ int so_remoteaddr(struct socket *so, void *saddr, socklen_t *slen) {
 } /* so_remoteaddr() */
 
 
+/*
+ * Group membership (sock:join / sock:leave). RFC 1112 sec 7.1 models the
+ * service as JoinHostGroup(group-address, interface) / LeaveHostGroup(...),
+ * the interface optional -- omitted, it applies to the default multicast
+ * interface (sec 6.1). RFC 3493 sec 5.2 gives the IPv6 form (IPV6_JOIN_GROUP /
+ * IPV6_LEAVE_GROUP, struct ipv6_mreq whose ipv6mr_interface is an interface
+ * index). The interface is selected by *index* across both families -- matching
+ * multicast_if and if_nametoindex(3) -- via the protocol-independent RFC 3678
+ * sec 5.1 API (MCAST_JOIN_GROUP / MCAST_LEAVE_GROUP, struct group_req:
+ * gr_interface an index, gr_group a sockaddr_storage). That API is
+ * feature-detected: on by default for the platforms verified to define it, and
+ * forceable elsewhere by predefining HAVE_STRUCT_GROUP_REQ. The classic
+ * IP_ADD_MEMBERSHIP/ip_mreq + IPV6_JOIN_GROUP/ipv6_mreq path is the fallback;
+ * there an interface index cannot be mapped to ip_mreq's imr_interface (a local
+ * in_addr), so an explicit IPv4 interface returns EOPNOTSUPP while the default
+ * (ifindex 0) leaves it INADDR_ANY (the kernel's default interface).
+ *
+ * Some BSD-derived stacks (e.g. macOS) read gr_group's sockaddr length field
+ * and EINVAL a group whose sa_len is unset -- sa_pton() leaves it 0 -- so set it
+ * where the platform's sockaddr carries one.
+ */
+#ifndef HAVE_STRUCT_GROUP_REQ
+#define HAVE_STRUCT_GROUP_REQ (__linux__ || __APPLE__)
+#endif
+
+#ifndef HAVE_SOCKADDR_SA_LEN
+#define HAVE_SOCKADDR_SA_LEN (__APPLE__ || __FreeBSD__ || __NetBSD__ || __OpenBSD__ || __DragonFly__)
+#endif
+
+static int so_membership(struct socket *so, _Bool join, const struct sockaddr *group, unsigned int ifindex) {
+	int family = group->sa_family;
+	int error;
+
+	if ((so_state(so) < SO_S_STARTTLS) && (error = so_exec(so)))
+		return error;
+
+#if HAVE_STRUCT_GROUP_REQ
+	{
+		struct group_req req;
+		int level;
+
+		switch (family) {
+		case AF_INET:
+			level = IPPROTO_IP;
+			break;
+		case AF_INET6:
+			level = IPPROTO_IPV6;
+			break;
+		default:
+			return EAFNOSUPPORT;
+		}
+
+		memset(&req, 0, sizeof req);
+		req.gr_interface = ifindex;
+		memcpy(&req.gr_group, group, af_len(family));
+#if HAVE_SOCKADDR_SA_LEN
+		((struct sockaddr *)&req.gr_group)->sa_len = af_len(family);
+#endif
+
+		if (0 != setsockopt(so->fd, level, (join)? MCAST_JOIN_GROUP : MCAST_LEAVE_GROUP, &req, sizeof req))
+			return errno;
+
+		return 0;
+	}
+#else
+	switch (family) {
+	case AF_INET: {
+		struct ip_mreq mreq;
+
+		memset(&mreq, 0, sizeof mreq);
+		mreq.imr_multiaddr = ((const struct sockaddr_in *)group)->sin_addr;
+
+		/*
+		 * Legacy ip_mreq identifies the interface by local address, not
+		 * index; an explicit index cannot portably be mapped here, so
+		 * report it rather than guess. ifindex 0 leaves imr_interface
+		 * INADDR_ANY -- the kernel's default interface (RFC 1112 sec 6.1).
+		 */
+		if (ifindex != 0)
+			return EOPNOTSUPP;
+
+		if (0 != setsockopt(so->fd, IPPROTO_IP, (join)? IP_ADD_MEMBERSHIP : IP_DROP_MEMBERSHIP, &mreq, sizeof mreq))
+			return errno;
+
+		return 0;
+	}
+	case AF_INET6: {
+		struct ipv6_mreq mreq;
+
+		memset(&mreq, 0, sizeof mreq);
+		mreq.ipv6mr_multiaddr = ((const struct sockaddr_in6 *)group)->sin6_addr;
+		mreq.ipv6mr_interface = ifindex;
+
+		if (0 != setsockopt(so->fd, IPPROTO_IPV6, (join)? IPV6_JOIN_GROUP : IPV6_LEAVE_GROUP, &mreq, sizeof mreq))
+			return errno;
+
+		return 0;
+	}
+	default:
+		return EAFNOSUPPORT;
+	}
+#endif
+} /* so_membership() */
+
+
+int so_join(struct socket *so, const struct sockaddr *group, unsigned int ifindex) {
+	return so_membership(so, 1, group, ifindex);
+} /* so_join() */
+
+
+int so_leave(struct socket *so, const struct sockaddr *group, unsigned int ifindex) {
+	return so_membership(so, 0, group, ifindex);
+} /* so_leave() */
+
+
 int so_connect(struct socket *so) {
 	if (so->done & SO_S_CONNECT)
 		return 0;

@@ -2904,6 +2904,70 @@ static lso_nargs_t lso_localname(lua_State *L) {
 } /* lso_localname() */
 
 
+/*
+ * The optional interface argument of sock:join()/sock:leave() is a name --
+ * resolved with if_nametoindex(3), an unknown name rejected up front -- or a
+ * numeric index, exactly as the .multicast_if option parses it. Absent (nil or
+ * omitted) it is index 0: the kernel chooses the interface (RFC 1112 sec 6.1,
+ * RFC 3493 sec 5.2). The family-aware setsockopt and any kernel rejection live
+ * in so_join()/so_leave().
+ */
+static unsigned int lso_checkifindex(lua_State *L, int index) {
+	if (lua_isnoneornil(L, index))
+		return 0;
+
+	if (lua_type(L, index) == LUA_TSTRING) {
+		const char *ifname = lua_tostring(L, index);
+		unsigned int ifindex = if_nametoindex(ifname);
+
+		/* if_nametoindex(3) returns 0 for an unknown interface */
+		if (ifindex == 0)
+			luaL_argerror(L, index, lua_pushfstring(L, "%s: no such interface", ifname));
+
+		return ifindex;
+	}
+
+	return (unsigned int)luaL_checkint(L, index);
+} /* lso_checkifindex() */
+
+
+static lso_nargs_t lso_membership(lua_State *L, _Bool join) {
+	struct luasocket *S = lso_checkself(L, 1);
+	const char *group = luaL_checkstring(L, 2);
+	struct sockaddr_storage grp;
+	unsigned int ifindex;
+	int error;
+
+	memset(&grp, 0, sizeof grp);
+
+	if (!sa_pton(&grp, sizeof grp, group, NULL, &error))
+		luaL_argerror(L, 2, lua_pushfstring(L, "%s: unable to parse multicast group (%s)", group, cqs_strerror(error)));
+
+	ifindex = lso_checkifindex(L, 3);
+
+	if ((error = (join)? so_join(S->socket, (struct sockaddr *)&grp, ifindex) : so_leave(S->socket, (struct sockaddr *)&grp, ifindex))) {
+		lua_pushnil(L);
+		lua_pushinteger(L, error);
+
+		return 2;
+	}
+
+	lua_pushboolean(L, 1);
+
+	return 1;
+} /* lso_membership() */
+
+
+static lso_nargs_t lso_join(lua_State *L) {
+	return lso_membership(L, 1);
+} /* lso_join() */
+
+
+static lso_nargs_t lso_leave(lua_State *L) {
+	return lso_membership(L, 0);
+} /* lso_leave() */
+
+
 static lso_nargs_t lso_stat(lua_State *L) {
 	struct luasocket *S = lso_checkself(L, 1);
 	const struct so_stat *st = so_stat(S->socket);
@@ -3035,6 +3099,8 @@ static luaL_Reg lso_methods[] = {
 	{ "peereid",    &lso_peereid },
 	{ "peerpid",    &lso_peerpid },
 	{ "localname",  &lso_localname },
+	{ "join",       &lso_join },
+	{ "leave",      &lso_leave },
 	{ "stat",       &lso_stat },
 	{ "close",      &lso_close },
 	{ 0, 0 }
