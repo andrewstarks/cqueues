@@ -48,8 +48,16 @@ local loader = function(loader, ...)
 
 	local _push; _push = packet.interpose("push", function (self, section, name, type, class, ttl, rdata)
 		section = toconst(section, packet.section, "section", 2)
-		type = toconst(type, record.type, "type", 2)
 		class = toclass(class, 2)
+
+		if record.type[type] then
+			type = toconst(type, record.type, "type", 2)
+		else
+			-- An rrtype cqueues does not model: accept its numeric wire
+			-- code (the rdata is then taken as raw RDATA bytes); reject an
+			-- unrecognized name as before.
+			type = tonumber(type) or toconst(type, record.type, "type", 2)
+		end
 
 		return _push(self, section, name, type, class, ttl, rdata)
 	end) -- packet:push

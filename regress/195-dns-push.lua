@@ -152,4 +152,36 @@ local ok, why = ooo:push(s.QUESTION, "_x._tcp.local", t.PTR, c.IN)
 check(not ok, "out-of-order push rejected")
 check(type(why) == "number", "out-of-order push returns a numeric error")
 
+--
+-- Raw-RDATA escape hatch: for an rrtype cqueues does not model, give the
+-- numeric type code and the already-encoded RDATA, taken verbatim. mDNS NSEC
+-- (rrtype 47) negative responses are built this way (RFC 6762 §6.1). The
+-- decode side parses unknown types, so the record round-trips through grep.
+--
+local NSEC = 47
+check(record.NSEC == nil, "rrtype 47 is expected to be unmodeled")
+
+-- opaque-to-cqueues rdata: a next-domain name plus a type-bitmap window.
+local nsecrd = "\4host\5local\0".."\0\1\64"
+
+local rawp = packet.new()
+check(rawp:push(s.ANSWER, "host.local", NSEC, c.IN, 120, nsecrd))
+
+local rawback = packet.new()
+check(rawback:load(rawp:dump()))
+local raw
+for rr in rawback:grep{ section = s.ANSWER } do raw = rr end
+check(raw, "raw record present")
+check(raw:type() == NSEC, "raw record type 47")
+check(fqdn(raw:name()) == "host.local", "raw record owner name")
+check(raw:class() == c.IN, "raw record class IN")
+check(raw:ttl() == 120, "raw record ttl preserved")
+check(raw:rdata() == nsecrd, "raw RDATA preserved verbatim")
+
+-- an unmodeled rrtype given by name (rather than a numeric code) is rejected
+local nameok = pcall(function ()
+	packet.new():push(s.ANSWER, "host.local", "NSEC", c.IN, 120, nsecrd)
+end)
+check(not nameok, "unmodeled type given by name is rejected")
+
 say("OK")

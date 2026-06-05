@@ -1074,8 +1074,20 @@ static int pkt_push(lua_State *L) {
 
 			return 1;
 		}
-		default:
-			return luaL_argerror(L, 4, "pushing this rdata type not yet supported");
+		default: {
+			/* An rrtype cqueues does not model: take rdata as the
+			 * already-encoded RDATA and frame it verbatim. mDNS NSEC
+			 * negative responses (RFC 6762 §6.1) are built this way. */
+			size_t rdlen;
+			const char *rd = luaL_checklstring(L, 7, &rdlen);
+
+			if ((error = dns_p_push_rdata(P, section, name, namelen, type, class, ttl, rd, rdlen)))
+				return lua_pushnil(L), lua_pushinteger(L, error), 2;
+
+			lua_settop(L, 1);
+
+			return 1;
+		}
 		}
 	} else {
 		ttl = 0;
