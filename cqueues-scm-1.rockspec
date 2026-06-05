@@ -9,15 +9,17 @@
 --   2. multicast socket support: the .multicast_ttl/_hops/_loop/_if options,
 --      sock:join/leave, sock:sendto/recvfrom, and socket.interfaces()
 --      (src/socket.c, src/lib/socket.{c,h});
---   3. resource-record RDATA encoding in cqueues.dns.packet:push (src/dns.c,
---      src/lib/dns.{c,h}, src/dns.packet.lua).
--- Pinned by the lua55-dnssd-20260604 tag so a downstream can depend on a
+--   3. resource-record RDATA encoding in cqueues.dns.packet:push, including a
+--      raw-RDATA escape hatch for rrtypes cqueues does not model -- e.g. an
+--      mDNS NSEC (rrtype 47) negative response (src/dns.c, src/lib/dns.{c,h},
+--      src/dns.packet.lua).
+-- Pinned by the lua55-dnssd-20260604b tag so a downstream can depend on a
 -- stable ref rather than a moving branch.
 package = "cqueues"
 version = "scm-1"
 source = {
    url = "git+https://github.com/andrewstarks/cqueues.git",
-   tag = "lua55-dnssd-20260604",
+   tag = "lua55-dnssd-20260604b",
 }
 description = {
    summary = "Continuation Queues: async networking/threading for Lua (Lua 5.5 build, multicast sockets, dns packet:push RDATA)",
